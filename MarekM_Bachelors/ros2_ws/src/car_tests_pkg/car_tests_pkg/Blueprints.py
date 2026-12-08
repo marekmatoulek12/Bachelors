@@ -248,7 +248,7 @@ class LoggingConnectionBP(Node):
                 z_vx_gps = c * v_X_global - s * v_Y_global
                 z_vy_gps = s * v_X_global + c * v_Y_global
 
-                x_pos = self.car.rear_axle_len - 0.02 # lidar 2 cm ahead of rear axle
+                x_pos = -(self.car.rear_axle_len - 0.02) # lidar 2 cm ahead of rear axle - if it breaks, remove the -, but this should be the convention
                 if self.yaw_rate is not None and isfinite(self.yaw_rate):
                     z_vy_gps -= x_pos * self.yaw_rate
                 

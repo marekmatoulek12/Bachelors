@@ -27,7 +27,7 @@ if model_lib_path not in sys.path:
     sys.path.append(model_lib_path)
 
 try:
-    from simulation import Simulation
+    from simulation.simulation import Simulation
     SIMULATION_AVAILABLE = True
 except ImportError:
     print("VAROVÁNÍ: Nepodařilo se importovat 'Simulation'. Spouštím v testovacím (fallback) režimu.")

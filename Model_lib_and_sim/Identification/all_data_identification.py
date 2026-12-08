@@ -8,6 +8,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy.signal import butter, sosfiltfilt
+from scipy.optimize import curve_fit
+
 
 class VehicleParams:
     front_wheel_radius: float = 0.033
@@ -35,16 +37,16 @@ class BaseIdentification:
 
         if "real_steer_rad" in data.columns:
             steer_column = "real_steer_rad"
-            print("Artificially calibrated log")
+            #print("Artificially calibrated log")
 
         elif "cmd_steer_rad" in data.columns:
             steer_column = "cmd_steer_rad"
-            print("Uncalibrated log")
+            #print("Uncalibrated log")
 
         else:
             steer_column = "cmd_steer_deg"
             is_in_rad = False
-            print("Calibrated IRL log")
+            #print("Calibrated IRL log")
 
         self.cmd_steer_rad = data[steer_column].to_numpy()
         if not is_in_rad:
@@ -240,6 +242,19 @@ class IdentificationOrchestrator:
                 'steering_rate': parse_val(csst_match.group(2)),
                 'starting_velocity': parse_val(csst_match.group(3)),
                 'acceleration': parse_val(csst_match.group(4)),
+            }
+
+        # Fish hook: fht_<turn_2_deg>_<turn_2_rate>_<target_velocity>_<acceleration>
+        fht_match = re.search(
+            r'fht_([-_]?\d+)_([-_]?\d+)_([-_]?\d+)_([-_]?\d+)',
+            filename,
+        )
+        if fht_match:
+            return {
+                'target_steer_deg': parse_val(fht_match.group(1)),
+                'steering_rate': parse_val(fht_match.group(2)),
+                'starting_velocity': parse_val(fht_match.group(3)),
+                'acceleration': parse_val(fht_match.group(4)),
             }
 
         # Zpětná kompatibilita pro starší logy: rst_<target_steer>_<acceleration>
@@ -619,7 +634,12 @@ class IdentificationOrchestrator:
 
         fig.subplots_adjust(wspace=0.2, hspace=0.2)
 
-def main(sub_dir: str = "", start_from: float = 1.5, use_abs: bool = False, show_combined: bool = False):
+def main(
+        sub_dir: str = "",
+        start_from: float = 1.5,
+        use_abs: bool = False,
+        show_combined: bool = False,
+        ):
     orchestrator = IdentificationOrchestrator(sub_dir)
     orchestrator.load_and_process_logs(start_from=start_from)
 
@@ -664,6 +684,7 @@ if __name__ == '__main__':
         action="store_true",
         help="Zobrazí i 3D grafy kombinovaného skluzu.",
     )
+
     args = parser.parse_args()
 
     selected_subdir = args.subdir if args.subdir else (args.pos_subdir or "")

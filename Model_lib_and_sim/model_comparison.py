@@ -12,11 +12,11 @@ import csv
 from dataclasses import dataclass, field
 from math import cos, pi, sin
 from pathlib import Path
-from typing import Mapping
+from typing import Iterable, Mapping
 
 import numpy as np
 
-from twintrack_model_modified import (
+from models.twintrack_v3 import (
     TwinTrackModel,
     TwinTrackState,
     WheelForces,
@@ -28,30 +28,54 @@ from twintrack_model_modified import (
 class CsvDataLoader:
     """Load numeric CSV rows and retrieve the nearest row by timestamp."""
 
-    def __init__(self, path: str | Path, timestamp_column: str = "timestamp") -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        timestamp_column: str = "timestamp",
+        required_columns: Iterable[str] | None = None,
+    ) -> None:
         self.path = Path(path)
         self.timestamp_column = timestamp_column
+        critical_columns = {timestamp_column, *(required_columns or ())}
+
         with self.path.open("r", newline="", encoding="utf-8-sig") as csv_file:
             reader = csv.DictReader(csv_file)
-            if not reader.fieldnames or timestamp_column not in reader.fieldnames:
-                raise ValueError(f"CSV must contain a {timestamp_column!r} column")
+            if not reader.fieldnames:
+                raise ValueError("CSV contains no header")
             if len(reader.fieldnames) != len(set(reader.fieldnames)):
                 raise ValueError("CSV contains duplicate column names")
+
+            missing_columns = critical_columns.difference(reader.fieldnames)
+            if missing_columns:
+                raise ValueError(
+                    f"CSV is missing critical columns: {', '.join(sorted(missing_columns))}"
+                )
 
             rows: list[dict[str, float]] = []
             for row_number, raw_row in enumerate(reader, start=2):
                 values: dict[str, float] = {}
                 for column, raw_value in raw_row.items():
+                    is_critical = column in critical_columns
                     if raw_value is None or raw_value.strip() == "":
-                        raise ValueError(f"Missing value in column {column!r}, row {row_number}")
+                        if is_critical:
+                            raise ValueError(
+                                f"Missing value in critical column {column!r}, row {row_number}"
+                            )
+                        continue
                     try:
                         value = float(raw_value)
                     except ValueError as error:
-                        raise ValueError(
-                            f"Non-numeric value in column {column!r}, row {row_number}"
-                        ) from error
+                        if is_critical:
+                            raise ValueError(
+                                f"Non-numeric value in critical column {column!r}, row {row_number}"
+                            ) from error
+                        continue
                     if not np.isfinite(value):
-                        raise ValueError(f"Non-finite value in column {column!r}, row {row_number}")
+                        if is_critical:
+                            raise ValueError(
+                                f"Non-finite value in critical column {column!r}, row {row_number}"
+                            )
+                        continue
                     values[column] = value
                 rows.append(values)
 
@@ -90,8 +114,8 @@ class ComparisonConfig:
 
     wheel_columns: Mapping[str, str] = field(
         default_factory=lambda: {
-            "fl": "fl_enc",
-            "fr": "fr_enc",
+            "fl": "fl_rpm",
+            "fr": "fr_rpm",
             "rl": "rl_rpm",
             "rr": "rr_rpm",
         }
@@ -203,8 +227,29 @@ class ModelComparison:
         self.model = model or TwinTrackModel()
         self.signal_config = signal_config or ComparisonConfig()
 
+    def _required_columns(self) -> set[str]:
+        config = self.signal_config
+        if config.velocity_mode not in ("front_wheels", "column"):
+            raise ValueError("velocity_mode must be 'front_wheels' or 'column'")
+        required = {
+            config.steering_column,
+            config.vy_column,
+            config.accel_x_column,
+            config.accel_y_column,
+            config.yaw_rate_column,
+            *config.wheel_columns.values(),
+        }
+        if config.velocity_mode == "column":
+            required.add(config.vx_column)
+        return required
+
     def run(self, data: CsvDataLoader | str | Path) -> ComparisonResult:
-        loader = data if isinstance(data, CsvDataLoader) else CsvDataLoader(data)
+        required_columns = self._required_columns()
+        loader = (
+            data
+            if isinstance(data, CsvDataLoader)
+            else CsvDataLoader(data, required_columns=required_columns)
+        )
         states, steering, measured_acceleration = self._prepare_states(loader)
         if len(states) < 2:
             raise ValueError("At least two rows are required for a one-step comparison")
@@ -249,28 +294,22 @@ class ModelComparison:
         self, loader: CsvDataLoader
     ) -> tuple[list[TwinTrackState], list[float], list[tuple[float, float]]]:
         config = self.signal_config
-        required = {
-            config.steering_column,
-            config.vy_column,
-            config.accel_x_column,
-            config.accel_y_column,
-            config.yaw_rate_column,
-            *config.wheel_columns.values(),
-        }
-        if config.velocity_mode == "column":
-            required.add(config.vx_column)
+        required = self._required_columns()
         missing = required.difference(loader.rows[0])
         if missing:
-            raise ValueError(f"CSV is missing required columns: {', '.join(sorted(missing))}")
-        if config.velocity_mode not in ("front_wheels", "column"):
-            raise ValueError("velocity_mode must be 'front_wheels' or 'column'")
+            raise ValueError(f"CSV is missing critical columns: {', '.join(sorted(missing))}")
 
         states: list[TwinTrackState] = []
         steering: list[float] = []
         accelerations: list[tuple[float, float]] = []
-        params = self.model.params
 
-        for row in loader.rows:
+        for row_number, row in enumerate(loader.rows, start=2):
+            missing_in_row = required.difference(row)
+            if missing_in_row:
+                raise ValueError(
+                    f"Missing value in critical column(s) {', '.join(sorted(missing_in_row))}, row {row_number}"
+                )
+
             omega: dict[str, float] = {}
             for wheel, column in config.wheel_columns.items():
                 if wheel not in config.wheel_speed_scales or wheel not in config.wheel_speed_signs:
@@ -361,12 +400,17 @@ class ModelComparison:
             "Per-wheel forces are model estimates; the log measures only their aggregate vehicle response.",
             "Wheel angular-speed next-state predictions are omitted because drive/brake torques are not logged.",
         ]
-        if {"vx", "fl_enc", "fr_enc"}.issubset(columns) and all(
-            abs(row["vx"] - (row["fl_enc"] + row["fr_enc"]) / 2.0) < 1e-9 for row in rows
+        if {"vx", "fl_rpm", "fr_rpm"}.issubset(columns) and all(
+            {"vx", "fl_rpm", "fr_rpm"}.issubset(row)
+            and abs(row["vx"] - (row["fl_rpm"] + row["fr_rpm"]) / 2.0) < 1e-9
+            for row in rows
         ):
             warnings.append("CSV vx duplicates the raw front encoder mean, so it is not used as an independent speed measurement.")
         if {"gps_x", "gps_y"}.issubset(columns) and all(
-            row["gps_x"] == rows[0]["gps_x"] and row["gps_y"] == rows[0]["gps_y"] for row in rows
+            {"gps_x", "gps_y"}.issubset(row)
+            and row["gps_x"] == rows[0]["gps_x"]
+            and row["gps_y"] == rows[0]["gps_y"]
+            for row in rows
         ):
             warnings.append("GPS position is constant; position and yaw integration are not scored.")
         if all(row[self.signal_config.vy_column] == rows[0][self.signal_config.vy_column] for row in rows):

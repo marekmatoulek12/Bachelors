@@ -8,7 +8,7 @@ import os
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
-from twintrack_model_modified import TwinTrackModel, TwinTrackState
+from models.twintrack_v3 import TwinTrackModel, TwinTrackState
 
 # ------------------------------------------------------------------
 # Dynamika systému - 3 proměnné s normalizací na Síly a Momenty
@@ -165,8 +165,8 @@ def main():
 
     nDf1, nDf2, nDf3 = len(df1), len(df2), len(df3)
 
-    vx_vec = np.linspace(4, 14.5, 30)
-    vx_seed = 8.0
+    vx_vec = np.linspace(1, 8, 30)
+    vx_seed = 4.0
     seed_idx = np.argmin(np.abs(vx_vec - vx_seed))
     nVx = len(vx_vec)
 
@@ -178,13 +178,13 @@ def main():
     conv2 = np.ones((nDf2, nVx), dtype=bool)
     conv3 = np.ones((nDf3, nVx), dtype=bool)
 
-    print("Počítám semínkovou vrstvu (vx = 8.0)...")
+    print(f"Počítám semínkovou vrstvu (vx = {vx_seed})...")
     vx = vx_vec[seed_idx]
     results2[:, :, seed_idx], conv2[:, seed_idx] = solve_stable_layer(vx, df2, model, RESID_TOL)
     results1[:, :, seed_idx], conv1[:, seed_idx] = solve_seed_layer_unstable(vx, df1, model, RESID_TOL, branch_type=1)
     results3[:, :, seed_idx], conv3[:, seed_idx] = solve_seed_layer_unstable(vx, df3, model, RESID_TOL, branch_type=3)
 
-    print("Šířím vrstvy pro vyšší rychlosti (vx > 8.0)...")
+    print(f"Šířím vrstvy pro vyšší rychlosti (vx > {vx_seed})...")
     for k in range(seed_idx + 1, nVx):
         vx = vx_vec[k]
         p21 = results1[:, :, k-2] if k >= seed_idx + 2 else None
@@ -194,7 +194,7 @@ def main():
         results2[:, :, k], conv2[:, k] = solve_stable_layer(vx, df2, model, RESID_TOL)
         results3[:, :, k], conv3[:, k] = solve_layer_seq_unstable(vx, df3, model, RESID_TOL, results3[:, :, k-1], p23)
 
-    print("Šířím vrstvy pro nižší rychlosti (vx < 8.0)...")
+    print(f"Šířím vrstvy pro nižší rychlosti (vx < {vx_seed})...")
     for k in range(seed_idx - 1, -1, -1):
         vx = vx_vec[k]
         p21 = results1[:, :, k+2] if k <= seed_idx - 2 else None

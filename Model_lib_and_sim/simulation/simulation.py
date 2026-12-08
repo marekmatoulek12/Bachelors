@@ -1,6 +1,6 @@
 import numpy as np
-from twintrack_model_modified import TwinTrackInput, TwinTrackModel, TwinTrackState, TwinTrackStateDerivatives
-from twintrack_model_modified import RearWheelSpeedController, RearWheelSpeedControllerLockedDiff, PIDGains
+from models.twintrack_v3 import TwinTrackInput, TwinTrackModel, TwinTrackState, TwinTrackStateDerivatives
+from models.twintrack_v3 import RearWheelSpeedControllerLockedDiff, PIDController, PIDGains
 from dataclasses import fields
 import matplotlib.pyplot as plt
 from math import sin, pi
@@ -8,17 +8,8 @@ from scipy.optimize import curve_fit
 import pandas as pd
 from pathlib import Path
 import argparse
-# model = TwinTrackModel()
-# state = TwinTrackState()
+from regulators.regulators import LQR
 
-# state_input = TwinTrackInput(
-#     drive_torque_rl= 0.1,
-#     drive_torque_rr= 0.1,
-#     brake_torque_rl= 0.0,
-#     brake_torque_rr= 0.0,
-#     steering_angle_fl= 0.1,
-#     steering_angle_fr= 0.1,
-# )
 
 class Logger:
     def __init__(self, sim_step: float) -> None:
@@ -543,59 +534,124 @@ class Simulation:
                  init_state: TwinTrackState | None = None
                  ) -> None:
         
-        ## Determining the length of simulation
-        if reference_vx != None or reference_df != None:
-            len_rvx = len(reference_vx) if reference_vx != None else 0
-            len_rdf = len(reference_df) if reference_df != None else 0
+        has_rvx = reference_vx is not None and len(reference_vx) > 0
+        has_rdf = reference_df is not None and len(reference_df) > 0
 
-            if len_rvx == len_rdf:              # using both
-                self.sim_length = len_rvx
-            elif len_rvx != 0 and len_rdf == 0: # using just vx ref
-                self.sim_length = len_rvx
-            elif len_rvx == 0 and len_rdf != 0: # using just df ref
-                self.sim_length = len_rdf
-            else:                               # incorrect format
-                raise ValueError("References aren't the same length, how am I to work dumbfuck?")
-            
-        else:                                   # default setting
-            self.sim_length = sim_length or 100
-            
+        if has_rvx and has_rdf:
+            if len(reference_vx) != len(reference_df):
+                raise ValueError("reference_vx and reference_df must have the same length")
+            self.sim_length = len(reference_vx)
+        elif has_rvx:
+            self.sim_length = len(reference_vx)
+        elif has_rdf:
+            self.sim_length = len(reference_df)
+        else:
+            self.sim_length = int(sim_length/sim_step) or 100
+
         self.model = model or TwinTrackModel()
-        self.reference_vx = reference_vx or np.ones(self.sim_length, dtype=float)
-        self.reference_df = reference_df or np.ones(self.sim_length, dtype=float)
-        self.sim_step = sim_step or 0.01
+        self.reference_vx = reference_vx if has_rvx else np.ones(self.sim_length, dtype=float)
+        self.reference_df = reference_df if has_rdf else np.ones(self.sim_length, dtype=float)
+        self.dt = sim_step or 0.01
         self.init_state = init_state or TwinTrackState() 
 
-        self.logger = Logger(self.sim_step)
+        self.logger = Logger(self.dt)
+
+        self.eq_input = np.array([20, 100])
+        self.LQR = LQR(eq_input=(self.eq_input[0], self.eq_input[1], "drift3"))
+        self.Kd, _, _ = self.LQR.dlqr(dt=self.dt)
+
+
+        self.sim_phase = 1
+        self.sim_phase_time = {self.sim_phase: [0, 0]}
 
     def run(self):
         state = self.init_state
-        speed_controller = RearWheelSpeedControllerLockedDiff(params= self.model.params, tracking= "vx", torque_limit= 0.2) 
-                                                              #wheel_gains= PIDGains(0.1, 0.4, 0))
-        max_abs_torque = 0.0
-        max_abs_slip_ref = 0.0
 
-        for _ in range(self.sim_length):
-            command = speed_controller.step(state, ref=self.reference_vx[_], dt=self.sim_step)
-            max_abs_torque = max(max_abs_torque, abs(command.left_torque), abs(command.right_torque))
-            max_abs_slip_ref = max(max_abs_slip_ref, abs(command.slip_ratio_ref))
+        max_torque = 0.3
+        ki = 0.05
+        int_limit = max_torque / ki  # 6.0 rad, allows I-term up to 0.3 Nm
+
+        self.speed2rpm_controller = PIDController(
+            gains=PIDGains(kp=70, ki=150, kd=0),
+            output_limit=(-200, 200),
+            integrator_limit=(-200, 200),
+        )
+
+        pid_rl = PIDController(
+            gains=PIDGains(kp=0.08, ki=0.05, kd=0.0),
+            output_limit=(-max_torque, max_torque),
+            integrator_limit=(-int_limit, int_limit),
+        )
+        pid_rr = PIDController(
+            gains=PIDGains(kp=0.08, ki=ki, kd=0.0),
+            output_limit=(-max_torque, max_torque),
+            integrator_limit=(-int_limit, int_limit),
+        )
+
+
+        for simstep in range(self.sim_length):
+            curr_time = simstep2time(simstep, self.dt)
+            elapsed_time = curr_time - self.sim_phase_time[self.sim_phase][0]
+            match self.sim_phase:
+                case 1: # getting up to speed
+                    phase_1_dur = self.LQR.MC.vx # accelerating at 1 m/s
+                    vx_req = (elapsed_time/phase_1_dur) * self.LQR.MC.vx
+                    omega_req_ff = rpm2rads(vx2rpm(vx_req))
+                    omega_req_fb = rpm2rads(self.speed2rpm_controller.step(vx_req - state.vx, self.dt))
+                    omega_req = omega_req_ff + omega_req_fb
+                    v_ampl = np.sqrt(self.LQR.MC.vx**2 + self.LQR.MC.vy**2)
+                    curve_radius = v_ampl / -self.LQR.MC.yaw_rate   # equilibrium yaw rate is of opposite sign,
+                                                                    # but should still give the same radius
+                    steer_req = - np.arctan(0.3/curve_radius)        # ackerman guess
+
+                    if state.vx >= 0.95 * self.LQR.MC.vx:
+                        self.sim_phase_time[self.sim_phase][1] = curr_time
+                        self.sim_phase = 2
+                        self.sim_phase_time[self.sim_phase] = [curr_time, curr_time]
+
+                case 2:  # stavově řízený kick do driftu
+                    steer_req = deg2rad(-10.0)   # mírně utáhnout do pravé zatáčky
+                    omega_req = 230.0            # protočit zadní kola nad rovnovážné otáčky
+
+                    # Jakmile se záď skutečně utrhne, okamžitě předat řízení LQR
+                    if state.vy >= 0.65 * self.LQR.MC.vy and state.yaw_rate <= 0.75 * self.LQR.MC.yaw_rate:
+                        self.sim_phase_time[self.sim_phase][1] = curr_time
+                        self.sim_phase = 3
+                        self.sim_phase_time[self.sim_phase] = [curr_time, curr_time]
+
+                    
+
+                case 3:  # drifting (udržení rovnovážného bodu)
+                    state_vec = np.array([state.vx, state.vy, state.yaw_rate], dtype=float)
+                    eq_state_vec = np.array(
+                        [self.LQR.MC.vx, self.LQR.MC.vy, self.LQR.MC.yaw_rate],
+                        dtype=float,
+                    )
+
+                    # Diskrétní LQR zákon řízení: u = u_eq - Kd * (x - x_eq)
+                    delta_x = state_vec - eq_state_vec
+                    control_action = self.eq_input - (self.Kd @ delta_x)
+
+                    # Ořez akčních zásahů na limity akčních členů
+                    steer_req = float(np.clip(deg2rad(control_action[0]), -self.model.max_steer, self.model.max_steer))
+                    omega_req = float(np.clip(control_action[1], 0.0, 300.0))
+
+            torque_rl = pid_rl.step(omega_req - state.omega_rl, self.dt)
+            torque_rr = pid_rr.step(omega_req - state.omega_rr, self.dt)
 
             new_state, used_derivatives, wheel_forces = self.model.step(
-                state= state,
-                dt= self.sim_step,
-                steer= self.reference_df[_],
-                rear_left_torque= command.left_torque,
-                rear_right_torque= command.right_torque
-                )
+                state=state,
+                dt=self.dt,
+                steer=steer_req,
+                rear_left_torque=torque_rl,
+                rear_right_torque=torque_rr,
+            )
 
-            # using old state for logging, 
-            # the derivatives and forces are being calculated from that state
-            # doesn't therefore make sense to connect new state with variables that lead to it
             self.logger.update(
-                state= state,
-                used_derivatives= used_derivatives,
-                wheel_forces= wheel_forces,
-                sample= _
+                state=state,
+                used_derivatives=used_derivatives,
+                wheel_forces=wheel_forces,
+                sample=simstep,
             )
             state = new_state
         
@@ -607,45 +663,60 @@ def deg2rad(angle: float) -> float:
 def rad2deg(angle: float) -> float:
     return angle * 180 / pi
 
+def vx2rpm(vx: float):
+    return vx * 60 / (2 * pi * 0.033)
+
+def rpm2vx(rpm: float):
+    return rpm * (2 * pi * 0.033) / 60
+
+def rpm2rads(rpm: float) -> float:
+    return rpm * (2 * pi) / 60
+
+def rads2rpm(rads: float) -> float:
+    return rads * 60 / (2 * pi)
+
+def simstep2time(simstep: float, dt: float) -> float:
+    return simstep * dt
+
+
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Load a vehicle test log CSV.")
-    parser.add_argument("csv_file", type=Path, help="Path to the CSV file to load")
-    args = parser.parse_args()
+    # parser = argparse.ArgumentParser(description="Load a vehicle test log CSV.")
+    # parser.add_argument("csv_file", type=Path, help="Path to the CSV file to load")
+    # args = parser.parse_args()
     
     reference_vx = []
     reference_df = []
 
     k = 0.985
 
-    sim_step = 0.001
-    acc_time = 4000
-    steering_time = 2000
-    test_time = 11000
-    sample_count = acc_time + steering_time + test_time # 15 sec at dt = 0.001
-
-    for _ in range(sample_count):
-        if _ < acc_time:
-            reference_vx.append(1)
-            reference_df.append(deg2rad(0))
-        elif _ < acc_time + steering_time:
-            reference_vx.append(1)
-            reference_df.append(deg2rad((20) * (_ - acc_time)/steering_time))
-        else:
-            reference_vx.append( 1 + 0 * (_ - acc_time - steering_time) * sim_step)
-            reference_df.append(deg2rad((20)))
+    sim_step = 0.01
 
     sim = Simulation(
         reference_vx=reference_vx,
         reference_df=reference_df,
-        sim_length= None,
+        sim_length= 20,
         sim_step=sim_step,
+        # init_state=TwinTrackState(
+        #     x=0,
+        #     y=0,
+        #     yaw=0,
+        #     vx=3.0,
+        #     vy=2.41809685,
+        #     yaw_rate=-1.52301657,
+        #     omega_fl=rpm2rads(vx2rpm(3.92281003)),
+        #     omega_fr=rpm2rads(vx2rpm(3.92281003)),
+        #     omega_rl=150,
+        #     omega_rr=150,
+        #     )
         )
+    # sim.sim_phase = 1
     sim.run()
-    sim.logger.steering_koeff_identification(args.csv_file)
-    # sim.logger.plot_results(reference=reference_vx, tracking="vx")
+    # sim.logger.steering_koeff_identification(args.csv_file)
+    sim.logger.plot_results(reference=None, tracking="omega_r")
     # sim.logger.pacejka_coef_fit(start_sample=4000)
     # sim.logger.plot_slip_characteristics()
+    # sim.logger.pacejka_identification()
 
 
     # ustalene experimenty - podelna a pricna dynamika

@@ -14,8 +14,8 @@ def load_and_plot_equilibria():
     branches = ['drift1', 'stable', 'drift3']
     colors = ['r', 'b', 'r'] 
     
-    prefixes = ['beta', 'vy', 'yaw_rate', 'omega_rear']
-    labels = ['$\\beta$ (deg)', '$v_y$ (m/s)', 'Yaw rate r (rad/s)', '$\omega_{rear}$ (rad/s)']
+    prefixes = ['beta', 'vx', 'vy', 'yaw_rate']
+    labels = ['$\\beta$ (deg)', '$v_x$ (m/s)','$v_y$ (m/s)', 'Yaw rate r (rad/s)']
 
     fig = plt.figure(figsize=(14, 9))
     fig.patch.set_facecolor('white')
@@ -41,20 +41,20 @@ def load_and_plot_equilibria():
             df_data = pd.read_csv(file_path, index_col=0)
             
             # Rekonstrukce os (musíme převést názvy sloupců zpět na float)
-            vx_vals = df_data.index.values
+            omega_r_vals = df_data.index.values
             df_vals = df_data.columns.values.astype(float)
-            DF, VX = np.meshgrid(df_vals, vx_vals)
+            DF, OMEGA_R = np.meshgrid(df_vals, omega_r_vals)
             
             Z = df_data.values
             valid = ~np.isnan(Z)
             
             # Vykreslení
-            ax.scatter(DF[valid], VX[valid], Z[valid], c=color, s=15, alpha=0.6, edgecolors='none')
+            ax.scatter(DF[valid], OMEGA_R[valid], Z[valid], c=color, s=15, alpha=0.6, edgecolors='none')
             
             # Nastavení popisků os pouze v prvním průchodu
             if branch == branches[0]:
                 ax.set_xlabel('$\delta_f$ (deg)')
-                ax.set_ylabel('$v_x$ (m/s)')
+                ax.set_ylabel('$omega_r$ (rad/s)')
                 ax.set_zlabel(label)
                 ax.view_init(elev=30, azim=-37.5)
 

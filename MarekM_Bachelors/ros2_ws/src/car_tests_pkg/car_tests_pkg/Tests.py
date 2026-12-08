@@ -312,6 +312,9 @@ class CombinedSteerSpeedTest(LoggingConnectionBP):
 
         self.start_time = self.get_clock().now().nanoseconds / 1e9
         self.test_phase = 1
+        self.ph_1_start_time = 0.0
+        self.ph_2_start_time = 0.0
+        self.ph_3_start_time = 0.0
         self.ph_1_end_time = 0.0
         self.ph_2_end_time = 0.0
 
@@ -328,9 +331,13 @@ class CombinedSteerSpeedTest(LoggingConnectionBP):
         if self.all_data_available():
             match self.test_phase:
                 case 1:
+                    if self.ph_1_start_time == 0.0:
+                        self.ph_1_start_time = current_time
+                    ph_1_elapsed_time = current_time - self.ph_1_start_time
+
                     # Faze 1: Plynule zrychlit na pocatecni rychlost
-                    phase_1_duration = self.starting_velocity * 1.5
-                    tar_sp = self.starting_velocity * min(elapsed_time / phase_1_duration, 1.0)
+                    phase_1_duration = self.starting_velocity / 2
+                    tar_sp = self.starting_velocity * min(ph_1_elapsed_time / phase_1_duration, 1.0)
                     rpm_ff = self.vx2rpm(tar_sp)
                     rpm_fb = self.speed2rpm_controller.step(tar_sp - self.vx, self.timer_period)  # type: ignore
                     rpm_req = rpm_ff + rpm_fb
@@ -341,15 +348,19 @@ class CombinedSteerSpeedTest(LoggingConnectionBP):
                     )
 
                     if (
-                        elapsed_time >= phase_1_duration
+                        ph_1_elapsed_time >= phase_1_duration
                         and (self.starting_velocity <= 0.0 or self.vx >= self.starting_velocity * 0.95)  # type: ignore
                     ):
                         self.test_phase = 2
                         self.ph_1_end_time = current_time
 
                 case 2:
+                    if self.ph_2_start_time == 0.0:
+                        self.ph_2_start_time = current_time
+                    ph_2_elapsed_time = current_time - self.ph_2_start_time
+
                     # Faze 2: Udrzet pocatecni rychlost a nastavit vychozi uhel zatoceni
-                    phase_2_duration = 2.0
+                    phase_2_duration = 0.0
                     tar_sp = self.starting_velocity
                     rpm_ff = self.vx2rpm(tar_sp)
                     rpm_fb = self.speed2rpm_controller.step(tar_sp - self.vx, self.timer_period)  # type: ignore
@@ -360,23 +371,26 @@ class CombinedSteerSpeedTest(LoggingConnectionBP):
                         self.test_phase = 3
                         self.ph_2_end_time = current_time
                     else:
-                        time_from_ph_1 = current_time - self.ph_1_end_time
                         steering_angle_req_deg = self.target_steer_deg * min(
-                            time_from_ph_1 / phase_2_duration, 1.0
+                            ph_2_elapsed_time / phase_2_duration, 1.0
                         )
                         self.get_logger().info(
                             f"Faze 2 | v: {self.vx:.2f} m/s | steer: {steering_angle_req_deg:.2f}/{self.target_steer_deg:.2f} deg | rpm_req: {rpm_req:.2f}"
                         )
-                        if time_from_ph_1 >= phase_2_duration:
+                        if ph_2_elapsed_time >= phase_2_duration:
                             self.test_phase = 3
                             self.ph_2_end_time = current_time
 
                 case 3:
-                    # Faze 3: Soucasna zmena rychlosti i uhlu zatoceni
-                    time_from_ph_2 = current_time - self.ph_2_end_time
-                    tar_sp = self.starting_velocity + self.acceleration * time_from_ph_2
-                    steering_angle_req_deg = self.target_steer_deg + self.steering_rate * time_from_ph_2
+                    if self.ph_3_start_time == 0.0:
+                        self.ph_3_start_time = current_time
+                    ph_3_elapsed_time = current_time - self.ph_3_start_time
 
+                    # Faze 3: Soucasna zmena rychlosti i uhlu zatoceni
+                    tar_sp = self.starting_velocity + self.acceleration * ph_3_elapsed_time
+                    steering_angle_req_deg = self.target_steer_deg + self.steering_rate * ph_3_elapsed_time
+                    if abs(steering_angle_req_deg) >= abs(25):
+                        steering_angle_req_deg = 25 if steering_angle_req_deg >=0 else -25
                     rpm_ff = self.vx2rpm(tar_sp)
                     rpm_fb = self.speed2rpm_controller.step(tar_sp - self.vx, self.timer_period)  # type: ignore
                     rpm_req = rpm_ff + rpm_fb
@@ -473,19 +487,24 @@ class FishHookTest(LoggingConnectionBP):
                         self.test_phase = 2
                         self.ph_1_end_time = current_time
 
-                case 2: # zadni kola "volnobeh" + prvni cast fish hooku
+                case 2: # prvni cast fish hooku - urvani kol
                     if self.ph_2_start_time == 0.0:
                         self.ph_2_start_time = current_time
                     ph_2_elapsed_time = current_time - self.ph_2_start_time
-                    rpm_req = self.vx2rpm(self.vx) # snaha drzet zadni kola ve volnobehu pro nulovy longitudal slip
 
+                    tar_sp = self.target_velocity + 2 * self.acceleration * ph_2_elapsed_time
+                    rpm_ff = self.vx2rpm(tar_sp)
+                    rpm_fb = self.speed2rpm_controller.step(tar_sp - self.vx, self.timer_period)  # type: ignore
+                    rpm_req = rpm_ff + rpm_fb
+
+                    # rpm_req = self.vx2rpm(self.vx) # volnobeh
                     steering_angle_req_deg = self.turn_1_rate_deg_s * ph_2_elapsed_time
 
                     self.get_logger().info(
-                        f"Faze 2 | v: {self.vx:.2f}/{tar_sp:.2f} m/s | steer: {steering_angle_req_deg:.2f} deg | rpm_req: {rpm_req:.2f}"
+                        f"Faze 2 | v: {self.vx:.2f} m/s | steer: {steering_angle_req_deg:.2f} deg | rpm_req: {rpm_req:.2f}"
                     )
                     
-                    if (steering_angle_req_deg >= self.turn_1_deg * 0.95):
+                    if (abs(steering_angle_req_deg) >= abs(self.turn_1_deg * 0.95)):
                         self.test_phase = 3
                         self.ph_2_end_time = current_time
                 
@@ -495,11 +514,23 @@ class FishHookTest(LoggingConnectionBP):
                     ph_3_elapsed_time = current_time - self.ph_3_start_time
                     rpm_req = self.vx2rpm(self.vx) # snaha drzet zadni kola ve volnobehu pro nulovy longitudal slip
         
-                    steering_angle_req_deg = self.turn_2_rate_deg_s * ph_3_elapsed_time
-        
+                    steering_angle_req_deg = self.turn_1_deg + self.turn_2_rate_deg_s * ph_3_elapsed_time
+                    if abs(steering_angle_req_deg) >= abs(self.turn_2_deg):
+                        steering_angle_req_deg = self.turn_2_deg
+                    
                     self.get_logger().info(
-                        f"Faze 3 | v: {self.vx:.2f}/{tar_sp:.2f} m/s | steer: {steering_angle_req_deg:.2f} deg | rpm_req: {rpm_req:.2f}"
+                        f"Faze 3 | v: {self.vx:.2f} m/s | steer: {steering_angle_req_deg:.2f} deg | rpm_req: {rpm_req:.2f}"
                     )
+                # Logovani pozadavku (steering ve stupnich)
+            self.log_commands(rpm_req, steering_angle_req_deg)
+
+            # Publikovani pozadavku (prepocet na radiany resi Blueprints)
+            self.publish_data()
+
+            # Logovani do CSV
+            self.log_data()
+
+        return True
         
                     
 
@@ -559,43 +590,46 @@ def main(args=None):
     #     timer_period=timer_period,
     # )
 
-    # # """ COMBINED STEER & SPEED TEST SETUP """
-    # starting_velocity = 1.0    # m/s
-    # target_steer_deg = 10.0     # deg
-    # steering_rate = 4.0        # deg/s
-    # acceleration_m_ss = 0.3    # m/s^2
-    # test_length = 20.0         # seconds
-    # timer_period = 0.01        # 100 Hz
+    """ COMBINED STEER & SPEED TEST SETUP """
+    starting_velocity = 3.0    # m/s
+    target_steer_deg = 0.0     # deg
+    steering_rate = -15.0        # deg/s
+    acceleration_m_ss = 0.2    # m/s^2
+    test_length = 20.0         # seconds
+    timer_period = 0.01        # 100 Hz
 
-    # node = CombinedSteerSpeedTest(
-    #     node_name=f"csst_{sgn_str(target_steer_deg)}{int(abs(target_steer_deg))}_{sgn_str(steering_rate)}{int(abs(steering_rate))}_{int(starting_velocity)}_{sgn_str(acceleration_m_ss)}{int(acceleration_m_ss)}",
-    #     starting_velocity=starting_velocity,
-    #     target_steer_deg=target_steer_deg,
-    #     steering_rate=steering_rate,
-    #     acceleration_m_ss=acceleration_m_ss,
-    #     test_length=test_length,
-    #     timer_period=timer_period,
-    # )
-
-    # """ FISH HOOK TEST SETUP """
-    target_velocity: float = 1.0,       # m/s     
-    acceleration_m_ss: float = 1.0,     # m/s**2
-    turn_1_deg: float = 5.0,            # deg
-    turn_1_rate_deg_s: float = 5.0,     # deg/s
-    turn_2_deg: float = -20.0,          # deg
-    turn_2_rate_deg_s: float = -10.0,   # deg/s
-    test_length = 20.0                  # seconds
-    timer_period = 0.01                 # 100 Hz
-    
-    node = FishHookTest(
-        node_name=f"fht_{sgn_str(turn_2_deg)}{int(abs(turn_2_deg))}_{sgn_str(turn_2_rate_deg_s)}{int(abs(turn_2_rate_deg_s))}_{int(target_velocity)}_{sgn_str(acceleration_m_ss)}{int(acceleration_m_ss)}",
-        target_velocity=target_velocity,
+    node = CombinedSteerSpeedTest(
+        node_name=f"csst_{sgn_str(target_steer_deg)}{int(abs(target_steer_deg))}_{sgn_str(steering_rate)}{int(abs(steering_rate))}_{sgn_str(starting_velocity)}{int(abs(starting_velocity))}_{sgn_str(acceleration_m_ss)}{int(acceleration_m_ss)}",
+        starting_velocity=starting_velocity,
+        target_steer_deg=target_steer_deg,
+        steering_rate=steering_rate,
         acceleration_m_ss=acceleration_m_ss,
-        turn_1_deg=turn_1_deg,
-        turn_1_rate_deg_s=turn_1_rate_deg_s,
-        turn_2_deg=turn_2_deg,
-        turn_2_rate_deg_s=turn_2_rate_deg_s,
+        test_length=test_length,
+        timer_period=timer_period,
     )
+
+    """ FISH HOOK TEST SETUP """
+    # target_velocity: float = 4.0        # m/s     
+    # acceleration_m_ss: float = 3.0      # m/s**2
+    # turn_1_deg: float = -7.0             # deg
+    # turn_1_rate_deg_s: float = -20.0      # deg/s
+    # turn_2_deg: float = -20.0             # deg/s
+    # turn_2_rate_deg_s: float = -30.0      # deg/s
+    # test_length = 20.0                # seconds
+    # timer_freq = 200                    # Hz
+    # timer_period = 1/timer_freq                 
+    
+    # node = FishHookTest(
+    #     node_name=f"fht_{sgn_str(turn_2_deg)}{int(abs(turn_2_deg))}_{sgn_str(turn_2_rate_deg_s)}{int(abs(turn_2_rate_deg_s))}_{int(target_velocity)}_{sgn_str(acceleration_m_ss)}{int(acceleration_m_ss)}",
+    #     target_velocity=target_velocity,
+    #     acceleration_m_ss=acceleration_m_ss,
+    #     turn_1_deg=turn_1_deg,
+    #     turn_1_rate_deg_s=turn_1_rate_deg_s,
+    #     turn_2_deg=turn_2_deg,
+    #     turn_2_rate_deg_s=turn_2_rate_deg_s,
+    #     test_length=test_length,
+    #     timer_period=timer_period
+    # )
 
     """ SPUSTENI TESTU """
     stop_requested = False

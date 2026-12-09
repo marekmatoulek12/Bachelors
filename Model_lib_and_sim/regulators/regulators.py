@@ -3,7 +3,8 @@ from linearization.state_space_matrices import MatrixCalculator
 from scipy.linalg import eigvals, solve_continuous_are, solve_discrete_are
 from scipy.signal import cont2discrete
 from dataclasses import dataclass, fields
-
+import os
+import json
 
 class LQR():
     def __init__(self,
@@ -29,6 +30,7 @@ class LQR():
         # np.linalg.solve(R, ...) je numericky přesnější než inverze np.linalg.inv(R)
         K = np.linalg.solve(R, B.T @ P)
         poles = eigvals(A - B @ K)
+        self.A, self.B, self.C, self.D, self.K = A, B, self.MC.C, self.MC.D, K
         return K, P, poles
 
     # discrete time LQR
@@ -36,11 +38,60 @@ class LQR():
         """Diskretizuje systém (ZOH) a spočítá diskrétní LQR matici K_d."""
         A, B, Q, R = self.MC.A, self.MC.B, self.Q, self.R
         n_x, n_u = B.shape
-        Ad, Bd, _, _, _ = cont2discrete((A, B, np.eye(n_x), np.zeros((n_x, n_u))), dt, method="zoh")
+        Ad, Bd, Cd, Dd, _ = cont2discrete((A, B, np.eye(n_x), np.zeros((n_x, n_u))), dt, method="zoh")
         Pd = solve_discrete_are(Ad, Bd, Q, R)
         Kd = np.linalg.solve(R + Bd.T @ Pd @ Bd, Bd.T @ Pd @ Ad)
         poles_d = eigvals(Ad - Bd @ Kd)
+        self.A, self.B, self.C, self.D, self.K = Ad, Bd, Cd, Dd, Kd
         return Kd, Pd, poles_d
+
+    def save_matrices(self, lookups_folder: str = "lookups") -> str:
+        """
+        Uloží parametry ekvilibria a stavové matice A, B, C, D do souboru
+        Model_lib_and_sim/lookups/eq_matrices/EQ_matrices_{df}_{omega_r}_{branch}.json.
+        """
+        folder = lookups_folder
+        if not os.path.exists(folder):
+            project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            folder = os.path.join(project_root, folder)
+        if not os.path.exists(folder):
+            raise FileNotFoundError(f"Složka '{folder}' neexistuje.")
+        self.folder = folder
+
+        if self.A is None or self.B is None or self.C is None or self.D is None:
+            raise RuntimeError("Matice ještě nebyly spočítány. Nejprve zavolej calc_matrices(df, omega_r, branch).")
+
+        save_dir = os.path.join(self.folder, "eq_matrices")
+        os.makedirs(save_dir, exist_ok=True)
+
+        df_str = int(self.df) if self.df.is_integer() else self.df
+        omega_str = int(self.omega_r) if self.omega_r.is_integer() else self.omega_r
+        filename = f"EQ_matrices_{df_str}_{omega_str}_{self.branch}.json"
+        file_path = os.path.join(save_dir, filename)
+
+        payload = {
+            "equilibrium": {
+                "df": self.df,
+                "omega_r": self.omega_r,
+                "branch": self.branch,
+                "vx": float(self.MC.vx),
+                "vy": float(self.MC.vy),
+                "yaw_rate": float(self.MC.yaw_rate),
+            },
+            "matrices": {
+                "A": self.A.tolist(),
+                "B": self.B.tolist(),
+                "C": self.C.tolist(),
+                "D": self.D.tolist(),
+                "K": self.K.tolist(),
+            },
+        }
+
+        with open(file_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=4)
+
+        print(f"Matice uloženy do: {file_path}")
+        return file_path
 
 def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
@@ -108,16 +159,17 @@ class PIDController:
         return output
 
 def main():
-    lqr = LQR()
-    K, P, poles = lqr.lqr(lqr.MC.A, lqr.MC.B, lqr.Q, lqr.R)
+    lqr = LQR(eq_input=(20, 90, "drift3"))
+    # K, P, poles = lqr.lqr(lqr.MC.A, lqr.MC.B, lqr.Q, lqr.R)
 
-    print("Matice K:\n", np.round(K, 4))
-    print("Póly uzavřené smyčky:", np.round(poles, 3))
-    assert np.all(np.real(poles) < 0), "Uzavřená smyčka není stabilní!"
+    # print("Matice K:\n", np.round(K, 4))
+    # print("Póly uzavřené smyčky:", np.round(poles, 3))
+    # assert np.all(np.real(poles) < 0), "Uzavřená smyčka není stabilní!"
 
-    Kd, Pd, poles_d = lqr.dlqr(lqr.MC.A, lqr.MC.B, lqr.Q, lqr.R, dt=0.01)
+    Kd, Pd, poles_d = lqr.dlqr(dt=0.01)
     print("Diskrétní K_d (dt=0.01 s):\n", np.round(Kd, 4))
     print("Velikosti pólů |z| (musí být < 1):", np.round(np.abs(poles_d), 4))
+    lqr.save_matrices()
 
 if __name__ == "__main__":
     main()

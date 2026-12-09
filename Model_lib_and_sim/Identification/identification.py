@@ -582,12 +582,12 @@ def main():
     st_handler.prepare_data()
     # st_handler.steer_yaw_csv(args.out_file)
     st_handler.plot_prepared_data(title_prefix="Single-Track") # Společné pro oba, stačí vykreslit jednou
-    # st_handler.slip_variables_calculation()
-    # st_handler.wheel_forces_calculation()
+    st_handler.slip_variables_calculation()
+    st_handler.wheel_forces_calculation()
     
     # st_handler.plot_slip_variables()
     # st_handler.plot_wheel_forces()
-    # st_handler.plot_tire_models()
+    st_handler.plot_tire_models()
     #st_handler.plot_combined_slip_forces()
     
     # # ---------------------------------------------------------

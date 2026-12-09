@@ -556,7 +556,7 @@ class Simulation:
 
         self.logger = Logger(self.dt)
 
-        self.eq_input = np.array([20, 100])
+        self.eq_input = np.array([20, 90])
         self.LQR = LQR(eq_input=(self.eq_input[0], self.eq_input[1], "drift3"))
         self.Kd, _, _ = self.LQR.dlqr(dt=self.dt)
 

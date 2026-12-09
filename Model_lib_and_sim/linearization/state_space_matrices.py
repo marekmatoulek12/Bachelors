@@ -1,3 +1,4 @@
+import json
 import os
 import numpy as np
 import pandas as pd
@@ -85,6 +86,7 @@ class MatrixCalculator():
             if res.success:
                 x_eq = res.x
 
+        self.df, self.omega_r, self.branch = df, omega_r, branch
         self.vx, self.vy, self.yaw_rate = x_eq
         return x_eq
 
@@ -194,6 +196,7 @@ def main():
     matrix_calculator = MatrixCalculator()
     matrix_calculator.calc_matrices(df, omega_r, "drift3")
     # matrix_calculator.transfer_functions()
+    matrix_calculator.save_matrices()
 
 if __name__ == "__main__":
     main()

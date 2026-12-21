@@ -249,9 +249,10 @@ class LoggingConnectionBP(Node):
                 z_vx_gps = c * v_X_global - s * v_Y_global
                 z_vy_gps = s * v_X_global + c * v_Y_global
 
-                x_pos = -(self.car.rear_axle_len - 0.02) # lidar 2 cm ahead of rear axle - if it breaks, remove the -, but this should be the convention
                 if self.yaw_rate is not None and isfinite(self.yaw_rate):
-                    z_vy_gps -= x_pos * self.yaw_rate
+                    z_vy_gps += self.car.front_axle_len * self.yaw_rate 
+                    # assuming that the point to which the lidar GPS is calibrated is 
+                    # in the middle of front axle
                 
                 self.ekf.update(z_vx_gps, z_vy_gps, self.ekf.R_gps)
 
@@ -658,7 +659,7 @@ class VelocityEKF:
         
         self.Q = np.diag([0.5, 0.5])            # Menší procesní šum (IMU je krátkodobě hladké)
         self.R_wheels = np.diag([0.1, 1e6])     # Přední kola jen pro vx
-        self.R_gps = np.diag([4.0, 4.0])        # vetsi sum pro gps, protoze vice skace
+        self.R_gps = np.diag([4.0, 20.0])        # vetsi sum pro gps, protoze vice skace, fuck vy
 
     def predict(self, dt: float, ax: float, ay: float, yaw_rate: float):
         if dt <= 0: return

@@ -26,6 +26,7 @@ setup(
     entry_points={
         'console_scripts': [
             'drift = car_drift.Drift:main',
+            'run_test = car_tests_pkg.Tests:main',
         ],
     },
 )

@@ -115,6 +115,9 @@ class Drift(LoggingConnectionBP):
                     self.phase_time[self.phase] = [current_time, current_time]
 
             case 3:  # drifting
+
+                # so far no saturation limits, should add that
+
                 state_vec = np.array([self.vx, self.vy, self.yaw_rate], dtype=float)
                 delta_x = state_vec - self.LQR.x_eq
                 control_action = self.LQR.u_eq - (self.Kd @ delta_x)
